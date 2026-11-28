@@ -1,0 +1,6 @@
+[
+	{
+		"pkg": "ice-fishing-auto-detection",
+		"classpath": "com.icefishing.autodetection.IceFishingAutoDetectionPlugin"
+	}
+]
