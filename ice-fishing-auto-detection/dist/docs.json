@@ -1,0 +1,199 @@
+{
+  "api": {
+    "name": "IceFishingAutoDetectionPlugin",
+    "slug": "icefishingautodetectionplugin",
+    "docs": "",
+    "tags": [],
+    "methods": [
+      {
+        "name": "echo",
+        "signature": "(options: { value: string; }) => Promise<{ value: string; }>",
+        "parameters": [
+          {
+            "name": "options",
+            "docs": "",
+            "type": "{ value: string; }"
+          }
+        ],
+        "returns": "Promise<{ value: string; }>",
+        "tags": [],
+        "docs": "",
+        "complexTypes": [],
+        "slug": "echo"
+      },
+      {
+        "name": "requestScreenCapture",
+        "signature": "() => Promise<{ success: boolean; message: string; }>",
+        "parameters": [],
+        "returns": "Promise<{ success: boolean; message: string; }>",
+        "tags": [],
+        "docs": "",
+        "complexTypes": [],
+        "slug": "requestscreencapture"
+      },
+      {
+        "name": "stopScreenCapture",
+        "signature": "() => Promise<{ success: boolean; message: string; }>",
+        "parameters": [],
+        "returns": "Promise<{ success: boolean; message: string; }>",
+        "tags": [],
+        "docs": "",
+        "complexTypes": [],
+        "slug": "stopscreencapture"
+      },
+      {
+        "name": "addListener",
+        "signature": "(eventName: 'detectionResult', listenerFunc: (result: DetectionResult) => void) => Promise<PluginListenerHandle>",
+        "parameters": [
+          {
+            "name": "eventName",
+            "docs": "",
+            "type": "'detectionResult'"
+          },
+          {
+            "name": "listenerFunc",
+            "docs": "",
+            "type": "(result: DetectionResult) => void"
+          }
+        ],
+        "returns": "Promise<PluginListenerHandle>",
+        "tags": [],
+        "docs": "",
+        "complexTypes": [
+          "PluginListenerHandle",
+          "DetectionResult"
+        ],
+        "slug": "addlistenerdetectionresult-"
+      },
+      {
+        "name": "addListener",
+        "signature": "(eventName: 'screenChange', listenerFunc: (event: ScreenChangeEvent) => void) => Promise<PluginListenerHandle>",
+        "parameters": [
+          {
+            "name": "eventName",
+            "docs": "",
+            "type": "'screenChange'"
+          },
+          {
+            "name": "listenerFunc",
+            "docs": "",
+            "type": "(event: ScreenChangeEvent) => void"
+          }
+        ],
+        "returns": "Promise<PluginListenerHandle>",
+        "tags": [],
+        "docs": "",
+        "complexTypes": [
+          "PluginListenerHandle",
+          "ScreenChangeEvent"
+        ],
+        "slug": "addlistenerscreenchange-"
+      }
+    ],
+    "properties": []
+  },
+  "interfaces": [
+    {
+      "name": "PluginListenerHandle",
+      "slug": "pluginlistenerhandle",
+      "docs": "",
+      "tags": [],
+      "methods": [],
+      "properties": [
+        {
+          "name": "remove",
+          "tags": [],
+          "docs": "",
+          "complexTypes": [],
+          "type": "() => Promise<void>"
+        }
+      ]
+    },
+    {
+      "name": "DetectionResult",
+      "slug": "detectionresult",
+      "docs": "",
+      "tags": [],
+      "methods": [],
+      "properties": [
+        {
+          "name": "category",
+          "tags": [],
+          "docs": "",
+          "complexTypes": [
+            "DetectionCategory"
+          ],
+          "type": "DetectionCategory"
+        },
+        {
+          "name": "confidence",
+          "tags": [],
+          "docs": "",
+          "complexTypes": [],
+          "type": "number"
+        },
+        {
+          "name": "timestamp",
+          "tags": [],
+          "docs": "",
+          "complexTypes": [],
+          "type": "number"
+        }
+      ]
+    },
+    {
+      "name": "ScreenChangeEvent",
+      "slug": "screenchangeevent",
+      "docs": "",
+      "tags": [],
+      "methods": [],
+      "properties": [
+        {
+          "name": "timestamp",
+          "tags": [],
+          "docs": "",
+          "complexTypes": [],
+          "type": "number"
+        },
+        {
+          "name": "difference",
+          "tags": [],
+          "docs": "",
+          "complexTypes": [],
+          "type": "number"
+        }
+      ]
+    }
+  ],
+  "enums": [],
+  "typeAliases": [
+    {
+      "name": "DetectionCategory",
+      "slug": "detectioncategory",
+      "docs": "",
+      "types": [
+        {
+          "text": "'WHITE_LEAF'",
+          "complexTypes": []
+        },
+        {
+          "text": "'GRAY_LEAF'",
+          "complexTypes": []
+        },
+        {
+          "text": "'LIL_BLUES'",
+          "complexTypes": []
+        },
+        {
+          "text": "'BIG_ORANGES'",
+          "complexTypes": []
+        },
+        {
+          "text": "'HUGE_REDS'",
+          "complexTypes": []
+        }
+      ]
+    }
+  ],
+  "pluginConfigs": []
+}
