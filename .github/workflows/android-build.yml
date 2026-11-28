@@ -32,7 +32,7 @@ jobs:
             platform-tools
             platforms;android-35
             build-tools;35.0.0
-          accept-android-sdk-licenses: true
+          accept-android-sdk-licenses: 'yes'
 
       - name: Install dependencies
         run: npm install
