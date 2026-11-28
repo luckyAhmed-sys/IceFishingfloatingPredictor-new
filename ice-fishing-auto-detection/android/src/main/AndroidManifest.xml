@@ -11,6 +11,11 @@
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
 
+    
+        <service
+            android:name="com.icefishing.autodetection.FloatingOverlayService"
+            android:exported="false" />
+
     </application>
 
 </manifest>

@@ -8,6 +8,8 @@ import android.content.IntentFilter;
 import android.hardware.display.DisplayManager;
 import android.media.projection.MediaProjectionManager;
 import android.os.Build;
+import android.provider.Settings;
+import android.net.Uri;
 
 import androidx.activity.result.ActivityResult;
 
@@ -31,6 +33,12 @@ public class IceFishingAutoDetectionPlugin extends Plugin {
         "com.icefishing.autodetection.SCREEN_CHANGE";
 
     private boolean receiverRegistered = false;
+
+    private int pendingProjectionResultCode;
+    private Intent pendingProjectionData;
+    private int pendingWidth;
+    private int pendingHeight;
+    private int pendingDensity;
 
     private final BroadcastReceiver detectionReceiver =
         new BroadcastReceiver() {
@@ -141,52 +149,88 @@ public class IceFishingAutoDetectionPlugin extends Plugin {
             return;
         }
 
+        android.util.DisplayMetrics metrics =
+            getContext().getResources().getDisplayMetrics();
+
+        pendingWidth = metrics.widthPixels;
+        pendingHeight = metrics.heightPixels;
+        pendingDensity = metrics.densityDpi;
+        pendingProjectionResultCode = result.getResultCode();
+        pendingProjectionData = result.getData();
+
+        if (pendingWidth <= 0 || pendingHeight <= 0 || pendingDensity <= 0) {
+            call.reject("Invalid screen dimensions");
+            return;
+        }
+
+        if (Build.VERSION.SDK_INT >= 23 &&
+            !Settings.canDrawOverlays(getContext())) {
+            Intent overlaySettings = new Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:" + getContext().getPackageName())
+            );
+
+            startActivityForResult(
+                call,
+                overlaySettings,
+                "handleOverlayPermissionResult"
+            );
+            return;
+        }
+
+        startCaptureAndOverlay(call);
+    }
+
+    @ActivityCallback
+    private void handleOverlayPermissionResult(
+        PluginCall call,
+        ActivityResult result
+    ) {
+        if (call == null) return;
+
+        if (Build.VERSION.SDK_INT >= 23 &&
+            !Settings.canDrawOverlays(getContext())) {
+            call.reject("Display over other apps permission was not granted");
+            return;
+        }
+
+        startCaptureAndOverlay(call);
+    }
+
+    private void startCaptureAndOverlay(PluginCall call) {
         try {
-            android.util.DisplayMetrics metrics =
-                getContext().getResources().getDisplayMetrics();
-
-            int width = metrics.widthPixels;
-            int height = metrics.heightPixels;
-            int density = metrics.densityDpi;
-
-            if (width <= 0 || height <= 0 || density <= 0) {
-                call.reject("Invalid screen dimensions");
-                return;
-            }
-
-            Intent serviceIntent = new Intent(
+            Intent captureIntent = new Intent(
                 getContext(),
                 ScreenCaptureService.class
             );
 
-            serviceIntent.putExtra(
-                "resultCode",
-                result.getResultCode()
-            );
-            serviceIntent.putExtra(
-                "resultData",
-                result.getData()
-            );
-            serviceIntent.putExtra("width", width);
-            serviceIntent.putExtra("height", height);
-            serviceIntent.putExtra("density", density);
+            captureIntent.putExtra("resultCode", pendingProjectionResultCode);
+            captureIntent.putExtra("resultData", pendingProjectionData);
+            captureIntent.putExtra("width", pendingWidth);
+            captureIntent.putExtra("height", pendingHeight);
+            captureIntent.putExtra("density", pendingDensity);
 
             if (Build.VERSION.SDK_INT >= 26) {
-                getContext().startForegroundService(serviceIntent);
+                getContext().startForegroundService(captureIntent);
             } else {
-                getContext().startService(serviceIntent);
+                getContext().startService(captureIntent);
             }
+
+            Intent overlayIntent = new Intent(
+                getContext(),
+                FloatingOverlayService.class
+            );
+            getContext().startService(overlayIntent);
 
             JSObject response = new JSObject();
             response.put("success", true);
-            response.put("message", "Screen capture service requested");
-            response.put("width", width);
-            response.put("height", height);
-
+            response.put("message", "Screen capture and floating overlay started");
+            response.put("width", pendingWidth);
+            response.put("height", pendingHeight);
             call.resolve(response);
 
         } catch (Exception e) {
-            call.reject("Unable to start screen capture service", e);
+            call.reject("Unable to start screen capture or floating overlay", e);
         }
     }
 
@@ -200,6 +244,12 @@ public class IceFishingAutoDetectionPlugin extends Plugin {
 
             boolean stopped =
                 getContext().stopService(serviceIntent);
+
+            Intent overlayIntent = new Intent(
+                getContext(),
+                FloatingOverlayService.class
+            );
+            getContext().stopService(overlayIntent);
 
             JSObject response = new JSObject();
             response.put("success", true);
