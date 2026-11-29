@@ -28,6 +28,9 @@ public class ScreenCaptureService extends Service {
     private VirtualDisplay virtualDisplay;
     private ImageReader imageReader;
     private FrameProcessor frameProcessor = new FrameProcessor();
+    private ResultClassifier resultClassifier = new ResultClassifier();
+    private boolean roundInMotion = false;
+    private boolean resultSentForRound = false;
     private byte[] previousFrameGrid = null;
     private int stableFrameCount = 0;
     private long lastSignificantChangeAt = 0;
@@ -121,6 +124,8 @@ public class ScreenCaptureService extends Service {
 
             previousFrameGrid = null;
             stableFrameCount = 0;
+            roundInMotion = false;
+            resultSentForRound = false;
 
             imageReader = ImageReader.newInstance(
                 width,
@@ -143,6 +148,12 @@ public class ScreenCaptureService extends Service {
                             long now = System.currentTimeMillis();
                             boolean changed = previousFrameGrid != null &&
                                 frameProcessor.hasSignificantChange(previousFrameGrid, rgbGrid);
+
+                            if (changed) {
+                                roundInMotion = true;
+                                resultSentForRound = false;
+                                stableFrameCount = 0;
+                            }
 
                             if (changed && now - lastSignificantChangeAt >= 1000) {
                                 lastSignificantChangeAt = now;
@@ -169,6 +180,35 @@ public class ScreenCaptureService extends Service {
                                 stableFrameCount++;
                             } else {
                                 stableFrameCount = 0;
+                            }
+
+                            if (roundInMotion &&
+                                !resultSentForRound &&
+                                stableFrameCount >= 8) {
+
+                                ResultClassifier.Detection detection =
+                                    resultClassifier.classify(rgbGrid);
+
+                                if (detection != null &&
+                                    detection.confidence >= 0.75f) {
+
+                                    Intent resultIntent = new Intent(
+                                        IceFishingAutoDetectionPlugin.ACTION_DETECTION_RESULT
+                                    );
+
+                                    resultIntent.setPackage(getPackageName());
+                                    resultIntent.putExtra("category", detection.category);
+                                    resultIntent.putExtra("confidence", detection.confidence);
+                                    resultIntent.putExtra("timestamp", now);
+
+                                    sendBroadcast(resultIntent);
+
+                                    resultSentForRound = true;
+                                    roundInMotion = false;
+
+                                    Log.i(TAG,
+                                        "Candidate result: " + detection.category);
+                                }
                             }
 
                             previousFrameGrid = rgbGrid;
