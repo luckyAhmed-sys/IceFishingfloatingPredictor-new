@@ -113,6 +113,61 @@ function addResult(){
  "Result recorded. Generate the next signal when ready.";
 }
 
+let lastAutoDetectionTimestamp = 0;
+
+function handleAutomaticDetection(event){
+ const data = event.detail || {};
+
+ const categoryMap = {
+  WHITE_LEAF: "White Leaf",
+  GRAY_LEAF: "Gray Leaf",
+  LIL_BLUES: "Lil Blues",
+  BIG_ORANGES: "Big Oranges",
+  HUGE_REDS: "Huge Reds"
+ };
+
+ const value = categoryMap[data.category];
+ const timestamp = Number(data.timestamp);
+
+ if(!value || !Number.isFinite(timestamp)){
+  console.warn("Ignored invalid detection result:", data);
+  return;
+ }
+
+ if(timestamp <= lastAutoDetectionTimestamp){
+  return;
+ }
+
+ lastAutoDetectionTimestamp = timestamp;
+
+ if(pending){
+  pending.actual = value;
+  pending.correct = pending.predicted === value;
+  predictions.push(pending);
+  pending = null;
+ }
+
+ results.unshift({
+  value: value,
+  time: new Date(timestamp).toLocaleString(),
+  source: "automatic"
+ });
+
+ save();
+ update();
+
+ document.getElementById("signal").innerText = "RESULT DETECTED";
+ document.getElementById("confidence").innerText =
+  "Automatically detected: " + value;
+
+ console.log("Automatic game result recorded:", value);
+}
+
+window.addEventListener(
+ "iceFishingDetectionResult",
+ handleAutomaticDetection
+);
+
 function calculate(){
  const total=results.length;
  const counts={};
