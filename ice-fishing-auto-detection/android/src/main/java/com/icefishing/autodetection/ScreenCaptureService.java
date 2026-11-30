@@ -1,347 +1,152 @@
 package com.icefishing.autodetection;
 
-import android.app.Service;
-import android.app.Notification;
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
-import android.content.Context;
-import android.content.Intent;
+import android.app.*;
+import android.content.*;
 import android.content.pm.ServiceInfo;
-import android.hardware.display.DisplayManager;
-import android.hardware.display.VirtualDisplay;
+import android.hardware.display.*;
+import android.media.Image;
 import android.media.ImageReader;
-import android.media.projection.MediaProjection;
-import android.media.projection.MediaProjectionManager;
-import android.os.Build;
-import android.os.Handler;
-import android.os.IBinder;
-import android.os.Looper;
+import android.media.projection.*;
+import android.os.*;
 import android.util.Log;
 
 public class ScreenCaptureService extends Service {
-
     private static final String TAG = "IceFishingCapture";
-    private static final String CHANNEL_ID = "ice_fishing_capture";
-    private static final int NOTIFICATION_ID = 1001;
+    private static final String CHANNEL = "ice_fishing_capture";
+    private MediaProjection projection;
+    private VirtualDisplay display;
+    private ImageReader reader;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final FrameProcessor processor = new FrameProcessor();
+    private final ResultClassifier classifier = new ResultClassifier();
+    private byte[] previous;
+    private int stableFrames = 0;
+    private boolean roundMoving = false;
+    private boolean resultSent = false;
+    private long lastChangeBroadcast = 0;
 
-    private MediaProjection mediaProjection;
-    private VirtualDisplay virtualDisplay;
-    private ImageReader imageReader;
-    private FrameProcessor frameProcessor = new FrameProcessor();
-    private ResultClassifier resultClassifier = new ResultClassifier();
-    private boolean roundInMotion = false;
-    private boolean resultSentForRound = false;
-    private byte[] previousFrameGrid = null;
-    private int stableFrameCount = 0;
-    private long lastSignificantChangeAt = 0;
-    private long lastDiagnosticAt = 0;
-    private static final boolean DIAGNOSTIC_ONLY = true;
-
-    private final Handler handler =
-        new Handler(Looper.getMainLooper());
-
-    @Override
-    public void onCreate() {
+    @Override public void onCreate() {
         super.onCreate();
-        createNotificationChannel();
+        if (Build.VERSION.SDK_INT >= 26) {
+            NotificationChannel c = new NotificationChannel(CHANNEL,
+                "Ice Fishing screen detection", NotificationManager.IMPORTANCE_LOW);
+            getSystemService(NotificationManager.class).createNotificationChannel(c);
+        }
     }
 
-    @Override
-    public int onStartCommand(Intent intent, int flags, int startId) {
-
-        if (intent == null) {
-            stopSelf();
-            return START_NOT_STICKY;
-        }
-
+    @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent == null) { stopSelf(); return START_NOT_STICKY; }
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    createNotification(),
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-                );
-            } else {
-                startForeground(
-                    NOTIFICATION_ID,
-                    createNotification()
-                );
-            }
+            Notification.Builder nb = Build.VERSION.SDK_INT >= 26
+                ? new Notification.Builder(this, CHANNEL) : new Notification.Builder(this);
+            Notification notification = nb.setContentTitle("Ice Fishing Predictor")
+                .setContentText("Screen monitoring is active")
+                .setSmallIcon(android.R.drawable.ic_menu_view).setOngoing(true).build();
+            if (Build.VERSION.SDK_INT >= 29)
+                startForeground(1001, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+            else startForeground(1001, notification);
 
-            int resultCode = intent.getIntExtra("resultCode", 0);
+            int code = intent.getIntExtra("resultCode", 0);
+            Intent data;
+            if (Build.VERSION.SDK_INT >= 33)
+                data = intent.getParcelableExtra("resultData", Intent.class);
+            else data = intent.getParcelableExtra("resultData");
+            int w = intent.getIntExtra("width", 0);
+            int h = intent.getIntExtra("height", 0);
+            int density = intent.getIntExtra("density", 0);
+            if (data == null || w <= 0 || h <= 0 || density <= 0)
+                throw new IllegalArgumentException("Missing screen-capture permission data or screen dimensions");
 
-            Intent resultData;
+            MediaProjectionManager manager = (MediaProjectionManager)getSystemService(MEDIA_PROJECTION_SERVICE);
+            projection = manager.getMediaProjection(code, data);
+            if (projection == null) throw new IllegalStateException("MediaProjection could not start");
 
-            if (Build.VERSION.SDK_INT >= 33) {
-                resultData = intent.getParcelableExtra(
-                    "resultData",
-                    Intent.class
-                );
-            } else {
-                resultData = intent.getParcelableExtra("resultData");
-            }
-
-            int width = intent.getIntExtra("width", 720);
-            int height = intent.getIntExtra("height", 1280);
-            int density = intent.getIntExtra("density", 1);
-
-            if (resultData == null ||
-                width <= 0 || height <= 0 || density <= 0) {
-                throw new IllegalArgumentException(
-                    "Invalid screen capture configuration"
-                );
-            }
-
-            MediaProjectionManager manager =
-                (MediaProjectionManager) getSystemService(
-                    Context.MEDIA_PROJECTION_SERVICE
-                );
-
-            if (manager == null) {
-                throw new IllegalStateException(
-                    "MediaProjection service unavailable"
-                );
-            }
-
-            mediaProjection =
-                manager.getMediaProjection(resultCode, resultData);
-
-            if (mediaProjection == null) {
-                throw new IllegalStateException(
-                    "MediaProjection unavailable"
-                );
-            }
-
-            mediaProjection.registerCallback(
-                new MediaProjection.Callback() {
-                    @Override
-                    public void onStop() {
-                        Log.i(TAG, "MediaProjection stopped");
-                        releaseCaptureResources();
-                        stopSelf();
-                    }
-                },
-                handler
-            );
-
-            previousFrameGrid = null;
-            stableFrameCount = 0;
-            roundInMotion = false;
-            resultSentForRound = false;
-
-            imageReader = ImageReader.newInstance(
-                width,
-                height,
-                android.graphics.PixelFormat.RGBA_8888,
-                2
-            );
-
-            imageReader.setOnImageAvailableListener(reader -> {
-                android.media.Image image = null;
-
-                try {
-                    image = reader.acquireLatestImage();
-
-                    if (image != null) {
-                        byte[] rgbGrid =
-                            frameProcessor.extractRgbGrid(image);
-
-                        if (rgbGrid != null) {
-                            long now = System.currentTimeMillis();
-                            if (previousFrameGrid != null &&
-                                now - lastDiagnosticAt >= 1000) {
-                                lastDiagnosticAt = now;
-                                Log.i(TAG, "TILE MOTION: " +
-                                    frameProcessor.getMotionSummary(
-                                        previousFrameGrid, rgbGrid));
-                            }
-                            boolean changed = previousFrameGrid != null &&
-                                frameProcessor.hasSignificantChange(previousFrameGrid, rgbGrid);
-
-                            if (changed) {
-                                roundInMotion = true;
-                                resultSentForRound = false;
-                                stableFrameCount = 0;
-                            }
-
-                            if (changed && now - lastSignificantChangeAt >= 1000) {
-                                lastSignificantChangeAt = now;
-
-                                float difference =
-                                    frameProcessor.calculateFrameDifference(
-                                        previousFrameGrid, rgbGrid
-                                    );
-
-                                Intent changeIntent = new Intent(
-                                    IceFishingAutoDetectionPlugin.ACTION_SCREEN_CHANGE
-                                );
-                                changeIntent.setPackage(getPackageName());
-                                changeIntent.putExtra("timestamp", now);
-                                changeIntent.putExtra("difference", difference);
-                                sendBroadcast(changeIntent);
-
-                                Log.i(TAG, "Significant screen change broadcast sent");
-                            }
-
-                            if (previousFrameGrid != null &&
-                                frameProcessor.isFrameStable(
-                                    previousFrameGrid, rgbGrid)) {
-                                stableFrameCount++;
-                            } else {
-                                stableFrameCount = 0;
-                            }
-
-                            if (!DIAGNOSTIC_ONLY && roundInMotion &&
-                                !resultSentForRound &&
-                                stableFrameCount >= 8) {
-
-                                ResultClassifier.Detection detection =
-                                    resultClassifier.classify(rgbGrid);
-
-                                if (detection != null &&
-                                    detection.confidence >= 0.75f) {
-
-                                    Intent resultIntent = new Intent(
-                                        IceFishingAutoDetectionPlugin.ACTION_DETECTION_RESULT
-                                    );
-
-                                    resultIntent.setPackage(getPackageName());
-                                    resultIntent.putExtra("category", detection.category);
-                                    resultIntent.putExtra("confidence", detection.confidence);
-                                    resultIntent.putExtra("timestamp", now);
-
-                                    sendBroadcast(resultIntent);
-
-                                    resultSentForRound = true;
-                                    roundInMotion = false;
-
-                                    Log.i(TAG,
-                                        "Candidate result: " + detection.category);
-                                }
-                            }
-
-                            previousFrameGrid = rgbGrid;
-
-                            Log.d(TAG,
-                                "Frame processed; stable count=" +
-                                stableFrameCount);
-                        } else {
-                            Log.w(TAG,
-                                "Frame processing returned no data");
-                        }
-                    }
-
-                } catch (Exception e) {
-                    Log.e(TAG, "Frame processing error", e);
-
-                } finally {
-                    if (image != null) {
-                        image.close();
-                    }
-                }
+            projection.registerCallback(new MediaProjection.Callback() {
+                @Override public void onStop() { stopCapture(); stopSelf(); }
             }, handler);
 
-            virtualDisplay = mediaProjection.createVirtualDisplay(
-                "IceFishingScreen",
-                width,
-                height,
-                density,
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                imageReader.getSurface(),
-                null,
-                handler
-            );
-
-            if (virtualDisplay == null) {
-                throw new IllegalStateException(
-                    "VirtualDisplay creation failed"
-                );
-            }
-
-            Log.i(TAG, "Screen capture started successfully");
-
+            previous = null; stableFrames = 0; roundMoving = false; resultSent = false;
+            reader = ImageReader.newInstance(w, h, android.graphics.PixelFormat.RGBA_8888, 2);
+            reader.setOnImageAvailableListener(r -> processLatestFrame(r), handler);
+            display = projection.createVirtualDisplay("IceFishingScreen", w, h, density,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, handler);
+            if (display == null) throw new IllegalStateException("Virtual display creation failed");
+            Log.i(TAG, "Capture started");
         } catch (Exception e) {
-            Log.e(TAG, "Screen capture failed", e);
-            stopCapture();
-            stopForeground(true);
-            stopSelf();
+            Log.e(TAG, "Unable to start capture", e);
+            stopCapture(); stopForeground(true); stopSelf();
         }
-
         return START_NOT_STICKY;
     }
 
-    private Notification createNotification() {
-        Notification.Builder builder;
+    private void processLatestFrame(ImageReader r) {
+        Image image = null;
+        try {
+            image = r.acquireLatestImage();
+            if (image == null) return;
+            byte[] current = processor.extractRgbGrid(image);
+            if (current == null) return;
+            long now = System.currentTimeMillis();
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            builder = new Notification.Builder(this, CHANNEL_ID);
-        } else {
-            builder = new Notification.Builder(this);
-            builder.setPriority(Notification.PRIORITY_LOW);
-        }
+            if (previous != null) {
+                float diff = processor.calculateFrameDifference(previous, current);
+                boolean changed = diff >= 12f;
+                if (changed) {
+                    roundMoving = true;
+                    stableFrames = 0;
+                } else if (diff <= 8f) {
+                    stableFrames++;
+                } else {
+                    stableFrames = 0;
+                }
 
-        return builder
-            .setContentTitle("Ice Fishing Predictor")
-            .setContentText("Screen detection is active")
-            .setSmallIcon(android.R.drawable.ic_menu_view)
-            .setOngoing(true)
-            .build();
-    }
+                if (changed && now - lastChangeBroadcast > 900) {
+                    lastChangeBroadcast = now;
+                    Intent event = new Intent(IceFishingAutoDetectionPlugin.ACTION_SCREEN_CHANGE);
+                    event.setPackage(getPackageName());
+                    event.putExtra("timestamp", now);
+                    event.putExtra("difference", diff);
+                    sendBroadcast(event);
+                }
 
-    private void createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationChannel channel =
-                new NotificationChannel(
-                    CHANNEL_ID,
-                    "Screen Capture",
-                    NotificationManager.IMPORTANCE_LOW
-                );
-
-            NotificationManager manager =
-                getSystemService(NotificationManager.class);
-
-            manager.createNotificationChannel(channel);
-        }
-    }
-
-    private void releaseCaptureResources() {
-        if (virtualDisplay != null) {
-            virtualDisplay.release();
-            virtualDisplay = null;
-        }
-
-        if (imageReader != null) {
-            imageReader.setOnImageAvailableListener(null, null);
-            imageReader.close();
-            imageReader = null;
+                // One candidate result after motion settles. Pointer calibration still requires
+                // validation against an actual settled game screenshot.
+                if (roundMoving && !resultSent && stableFrames >= 10) {
+                    ResultClassifier.Detection d = classifier.classify(current);
+                    if (d != null && d.confidence >= 0.70f) {
+                        Intent event = new Intent(IceFishingAutoDetectionPlugin.ACTION_DETECTION_RESULT);
+                        event.setPackage(getPackageName());
+                        event.putExtra("category", d.category);
+                        event.putExtra("confidence", d.confidence);
+                        event.putExtra("timestamp", now);
+                        sendBroadcast(event);
+                        resultSent = true;
+                        roundMoving = false;
+                        Log.i(TAG, "Candidate result: " + d.category);
+                    }
+                }
+            }
+            previous = current;
+        } catch (Exception e) {
+            Log.e(TAG, "Frame processing failed", e);
+        } finally {
+            if (image != null) image.close();
         }
     }
 
     private void stopCapture() {
-        MediaProjection projection = mediaProjection;
-        mediaProjection = null;
-
-        releaseCaptureResources();
-
+        if (display != null) { display.release(); display = null; }
+        if (reader != null) { reader.setOnImageAvailableListener(null, null); reader.close(); reader = null; }
         if (projection != null) {
-            try {
-                projection.stop();
-            } catch (Exception e) {
-                Log.w(TAG, "Projection already stopped", e);
-            }
+            MediaProjection p = projection; projection = null;
+            try { p.stop(); } catch (Exception ignored) {}
         }
     }
 
-    @Override
-    public void onDestroy() {
+    @Override public void onDestroy() {
         stopCapture();
         stopForeground(true);
         super.onDestroy();
-        Log.i(TAG, "Screen capture service destroyed");
     }
-
-    @Override
-    public IBinder onBind(Intent intent) {
-        return null;
-    }
+    @Override public IBinder onBind(Intent intent) { return null; }
 }
