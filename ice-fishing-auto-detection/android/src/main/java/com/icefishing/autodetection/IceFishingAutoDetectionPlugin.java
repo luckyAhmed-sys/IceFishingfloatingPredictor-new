@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.util.Log;
 import android.content.IntentFilter;
 import android.hardware.display.DisplayManager;
 import android.media.projection.MediaProjectionManager;
@@ -220,7 +221,20 @@ public class IceFishingAutoDetectionPlugin extends Plugin {
                 getContext(),
                 FloatingOverlayService.class
             );
-            getContext().startService(overlayIntent);
+            Log.i("IceFishingPlugin", "Requesting floating overlay service");
+
+            android.content.ComponentName overlayStarted =
+                getContext().startService(overlayIntent);
+
+            if (overlayStarted == null) {
+                throw new IllegalStateException(
+                    "Android did not start FloatingOverlayService"
+                );
+            }
+
+            Log.i("IceFishingPlugin",
+                "Floating overlay service start requested: "
+                + overlayStarted.getClassName());
 
             JSObject response = new JSObject();
             response.put("success", true);

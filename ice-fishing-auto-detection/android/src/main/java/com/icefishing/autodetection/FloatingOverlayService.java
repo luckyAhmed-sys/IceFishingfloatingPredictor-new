@@ -9,12 +9,16 @@ import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.IBinder;
+import android.provider.Settings;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.WindowManager;
 import android.widget.TextView;
 
 public class FloatingOverlayService extends Service {
+
+    private static final String TAG = "IceFishingOverlay";
 
     private WindowManager windowManager;
     private TextView panel;
@@ -50,6 +54,15 @@ public class FloatingOverlayService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+            !Settings.canDrawOverlays(this)) {
+            Log.e(TAG, "Overlay permission is NOT granted");
+            stopSelf();
+            return;
+        }
+
+        Log.i(TAG, "Overlay permission granted");
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
         createPanel();
         registerStatusReceiver();
@@ -109,7 +122,9 @@ public class FloatingOverlayService extends Service {
 
         try {
             windowManager.addView(panel, params);
+            Log.i(TAG, "Floating overlay added successfully");
         } catch (Exception e) {
+            Log.e(TAG, "Unable to add floating overlay", e);
             stopSelf();
         }
     }
