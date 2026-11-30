@@ -34,6 +34,8 @@ public class ScreenCaptureService extends Service {
     private byte[] previousFrameGrid = null;
     private int stableFrameCount = 0;
     private long lastSignificantChangeAt = 0;
+    private long lastDiagnosticAt = 0;
+    private static final boolean DIAGNOSTIC_ONLY = true;
 
     private final Handler handler =
         new Handler(Looper.getMainLooper());
@@ -146,6 +148,13 @@ public class ScreenCaptureService extends Service {
 
                         if (rgbGrid != null) {
                             long now = System.currentTimeMillis();
+                            if (previousFrameGrid != null &&
+                                now - lastDiagnosticAt >= 1000) {
+                                lastDiagnosticAt = now;
+                                Log.i(TAG, "TILE MOTION: " +
+                                    frameProcessor.getMotionSummary(
+                                        previousFrameGrid, rgbGrid));
+                            }
                             boolean changed = previousFrameGrid != null &&
                                 frameProcessor.hasSignificantChange(previousFrameGrid, rgbGrid);
 
@@ -182,7 +191,7 @@ public class ScreenCaptureService extends Service {
                                 stableFrameCount = 0;
                             }
 
-                            if (roundInMotion &&
+                            if (!DIAGNOSTIC_ONLY && roundInMotion &&
                                 !resultSentForRound &&
                                 stableFrameCount >= 8) {
 
