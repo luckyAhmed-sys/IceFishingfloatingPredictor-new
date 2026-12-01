@@ -1,128 +1,203 @@
 package com.icefishing.autodetection;
 
-import android.app.*;
-import android.content.*;
+import android.app.Notification;
+import android.graphics.Bitmap;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.Service;
+import android.content.Intent;
 import android.content.pm.ServiceInfo;
-import android.hardware.display.*;
+import android.hardware.display.DisplayManager;
+import android.hardware.display.VirtualDisplay;
 import android.media.Image;
 import android.media.ImageReader;
-import android.media.projection.*;
-import android.os.*;
+import android.media.projection.MediaProjection;
+import android.media.projection.MediaProjectionManager;
+import android.os.Build;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
 import android.util.Log;
 
 public class ScreenCaptureService extends Service {
     private static final String TAG = "IceFishingCapture";
     private static final String CHANNEL = "ice_fishing_capture";
+    private static final int NOTIFICATION_ID = 1001;
+    private static final int MOVING_FRAMES_TO_START = 3;
+    private static final int STABLE_FRAMES_TO_CLASSIFY = 18;
+    private static final int SAME_RESULT_FRAMES = 4;
+    private static final long NEW_ROUND_COOLDOWN_MS = 2500L;
+
     private MediaProjection projection;
     private VirtualDisplay display;
     private ImageReader reader;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final FrameProcessor processor = new FrameProcessor();
     private final ResultClassifier classifier = new ResultClassifier();
+    private final GameStateRecognizer stateRecognizer = new GameStateRecognizer();
+    private GameStateRecognizer.State gameState = GameStateRecognizer.State.UNKNOWN;
+    private boolean roundArmed;
+    private long lastOcrAt;
     private byte[] previous;
-    private int stableFrames = 0;
-    private boolean roundMoving = false;
-    private boolean resultSent = false;
-    private long lastChangeBroadcast = 0;
+    private int stableFrames, movingFrames, sameCandidateFrames;
+    private boolean roundMoving, resultSent;
+    private String candidate;
+    private long lastChangeBroadcast, roundStartedAt, lastResultAt;
 
     @Override public void onCreate() {
         super.onCreate();
         if (Build.VERSION.SDK_INT >= 26) {
-            NotificationChannel c = new NotificationChannel(CHANNEL,
-                "Ice Fishing screen detection", NotificationManager.IMPORTANCE_LOW);
-            getSystemService(NotificationManager.class).createNotificationChannel(c);
+            NotificationChannel channel = new NotificationChannel(CHANNEL, "Ice Fishing screen detection", NotificationManager.IMPORTANCE_LOW);
+            getSystemService(NotificationManager.class).createNotificationChannel(channel);
         }
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent == null) { stopSelf(); return START_NOT_STICKY; }
         try {
-            Notification.Builder nb = Build.VERSION.SDK_INT >= 26
-                ? new Notification.Builder(this, CHANNEL) : new Notification.Builder(this);
-            Notification notification = nb.setContentTitle("Ice Fishing Predictor")
-                .setContentText("Screen monitoring is active")
-                .setSmallIcon(android.R.drawable.ic_menu_view).setOngoing(true).build();
-            if (Build.VERSION.SDK_INT >= 29)
-                startForeground(1001, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
-            else startForeground(1001, notification);
+            Notification.Builder builder = Build.VERSION.SDK_INT >= 26
+                    ? new Notification.Builder(this, CHANNEL) : new Notification.Builder(this);
+            Notification notification = builder.setContentTitle("Ice Fishing Predictor")
+                    .setContentText("Screen monitoring active; waiting for wheel movement")
+                    .setSmallIcon(android.R.drawable.ic_menu_view).setOngoing(true).build();
+            if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+            else startForeground(NOTIFICATION_ID, notification);
 
             int code = intent.getIntExtra("resultCode", 0);
-            Intent data;
-            if (Build.VERSION.SDK_INT >= 33)
-                data = intent.getParcelableExtra("resultData", Intent.class);
-            else data = intent.getParcelableExtra("resultData");
-            int w = intent.getIntExtra("width", 0);
-            int h = intent.getIntExtra("height", 0);
+            Intent data = Build.VERSION.SDK_INT >= 33
+                    ? intent.getParcelableExtra("resultData", Intent.class)
+                    : intent.getParcelableExtra("resultData");
+            int width = intent.getIntExtra("width", 0);
+            int height = intent.getIntExtra("height", 0);
             int density = intent.getIntExtra("density", 0);
-            if (data == null || w <= 0 || h <= 0 || density <= 0)
-                throw new IllegalArgumentException("Missing screen-capture permission data or screen dimensions");
+            if (data == null || width <= 0 || height <= 0 || density <= 0) throw new IllegalArgumentException("Missing screen capture permission or dimensions");
 
-            MediaProjectionManager manager = (MediaProjectionManager)getSystemService(MEDIA_PROJECTION_SERVICE);
-            projection = manager.getMediaProjection(code, data);
-            if (projection == null) throw new IllegalStateException("MediaProjection could not start");
-
+            projection = ((MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE)).getMediaProjection(code, data);
+            if (projection == null) throw new IllegalStateException("MediaProjection unavailable");
             projection.registerCallback(new MediaProjection.Callback() {
                 @Override public void onStop() { stopCapture(); stopSelf(); }
             }, handler);
 
-            previous = null; stableFrames = 0; roundMoving = false; resultSent = false;
-            reader = ImageReader.newInstance(w, h, android.graphics.PixelFormat.RGBA_8888, 2);
-            reader.setOnImageAvailableListener(r -> processLatestFrame(r), handler);
-            display = projection.createVirtualDisplay("IceFishingScreen", w, h, density,
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, handler);
+            resetRoundState();
+            reader = ImageReader.newInstance(width, height, android.graphics.PixelFormat.RGBA_8888, 3);
+            reader.setOnImageAvailableListener(this::processLatestFrame, handler);
+            display = projection.createVirtualDisplay("IceFishingScreen", width, height, density,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, handler);
             if (display == null) throw new IllegalStateException("Virtual display creation failed");
-            Log.i(TAG, "Capture started");
         } catch (Exception e) {
-            Log.e(TAG, "Unable to start capture", e);
-            stopCapture(); stopForeground(true); stopSelf();
+            Log.e(TAG, "Capture startup failed", e);
+            stopCapture();
+            stopForeground(true);
+            stopSelf();
         }
         return START_NOT_STICKY;
     }
 
-    private void processLatestFrame(ImageReader r) {
+    private void resetRoundState() {
+        previous = null;
+        stableFrames = 0;
+        movingFrames = 0;
+        sameCandidateFrames = 0;
+        roundMoving = false;
+        resultSent = false;
+        candidate = null;
+        roundStartedAt = 0L;
+        gameState = GameStateRecognizer.State.UNKNOWN;
+        roundArmed = false;
+        lastOcrAt = 0L;
+    }
+
+    private void processLatestFrame(ImageReader source) {
         Image image = null;
         try {
-            image = r.acquireLatestImage();
+            image = source.acquireLatestImage();
             if (image == null) return;
             byte[] current = processor.extractRgbGrid(image);
             if (current == null) return;
             long now = System.currentTimeMillis();
+            // OCR is throttled and performed on an independent full-resolution bitmap.
+            if (now - lastOcrAt >= 900L) {
+                lastOcrAt = now;
+                Bitmap ocrBitmap = processor.extractBitmap(image);
+                stateRecognizer.recognize(ocrBitmap, state -> {
+                    if (state != GameStateRecognizer.State.UNKNOWN) {
+                        gameState = state;
+                        if (state == GameStateRecognizer.State.PLACE_YOUR_BETS && resultSent) {
+                            roundArmed = true;
+                            resultSent = false;
+                            roundMoving = false;
+                            stableFrames = movingFrames = sameCandidateFrames = 0;
+                            candidate = null;
+                            Log.i(TAG, "New betting phase recognized; next result armed");
+                        } else if (state == GameStateRecognizer.State.PLACE_YOUR_BETS && !resultSent) {
+                            roundArmed = true;
+                        }
+                    }
+                });
+            }
 
             if (previous != null) {
-                float diff = processor.calculateFrameDifference(previous, current);
-                boolean changed = diff >= 12f;
+                float difference = processor.calculateFrameDifference(previous, current);
+                boolean changed = processor.hasSignificantChange(previous, current);
+                boolean stable = processor.isFrameStable(previous, current);
+
                 if (changed) {
-                    roundMoving = true;
+                    movingFrames++;
                     stableFrames = 0;
-                } else if (diff <= 8f) {
-                    stableFrames++;
-                } else {
-                    stableFrames = 0;
-                }
-
-                if (changed && now - lastChangeBroadcast > 900) {
-                    lastChangeBroadcast = now;
-                    Intent event = new Intent(IceFishingAutoDetectionPlugin.ACTION_SCREEN_CHANGE);
-                    event.setPackage(getPackageName());
-                    event.putExtra("timestamp", now);
-                    event.putExtra("difference", diff);
-                    sendBroadcast(event);
-                }
-
-                // One candidate result after motion settles. Pointer calibration still requires
-                // validation against an actual settled game screenshot.
-                if (roundMoving && !resultSent && stableFrames >= 10) {
-                    ResultClassifier.Detection d = classifier.classify(current);
-                    if (d != null && d.confidence >= 0.70f) {
-                        Intent event = new Intent(IceFishingAutoDetectionPlugin.ACTION_DETECTION_RESULT);
+                    sameCandidateFrames = 0;
+                    candidate = null;
+                    if (now - lastChangeBroadcast > 1000L) {
+                        lastChangeBroadcast = now;
+                        Intent event = new Intent(IceFishingAutoDetectionPlugin.ACTION_SCREEN_CHANGE);
                         event.setPackage(getPackageName());
-                        event.putExtra("category", d.category);
-                        event.putExtra("confidence", d.confidence);
                         event.putExtra("timestamp", now);
+                        event.putExtra("difference", difference);
                         sendBroadcast(event);
-                        resultSent = true;
-                        roundMoving = false;
-                        Log.i(TAG, "Candidate result: " + d.category);
+                    }
+                    if (movingFrames >= MOVING_FRAMES_TO_START) {
+                        if (roundArmed && !resultSent && !roundMoving) {
+                            roundMoving = true;
+                            roundStartedAt = now;
+                            Log.i(TAG, "New wheel movement sequence detected");
+                        }
+                    }
+                } else {
+                    movingFrames = 0;
+                    if (stable) stableFrames++;
+                    else {
+                        stableFrames = 0;
+                        sameCandidateFrames = 0;
+                        candidate = null;
+                    }
+                }
+
+                if (roundMoving && roundArmed && !resultSent && gameState == GameStateRecognizer.State.NEXT_GAME_SOON
+                        && stableFrames >= STABLE_FRAMES_TO_CLASSIFY && now - roundStartedAt >= 1200L
+                        && now - lastResultAt >= NEW_ROUND_COOLDOWN_MS) {
+                    ResultClassifier.Detection detection = classifier.classify(current);
+                    if (detection != null && detection.confidence >= 0.58f) {
+                        if (detection.category.equals(candidate)) sameCandidateFrames++;
+                        else { candidate = detection.category; sameCandidateFrames = 1; }
+                        if (sameCandidateFrames >= SAME_RESULT_FRAMES) {
+                            Intent event = new Intent(IceFishingAutoDetectionPlugin.ACTION_DETECTION_RESULT);
+                            event.setPackage(getPackageName());
+                            event.putExtra("category", detection.category);
+                            event.putExtra("confidence", detection.confidence);
+                            event.putExtra("timestamp", now);
+                            event.putExtra("centerX", detection.centerX);
+                            event.putExtra("centerY", detection.centerY);
+                            event.putExtra("radius", detection.radius);
+                            sendBroadcast(event);
+                            resultSent = true;
+                            roundArmed = false;
+                            roundMoving = false;
+                            lastResultAt = now;
+                            Log.i(TAG, "Settled result: " + detection.category + " confidence=" + detection.confidence
+                                    + " wheel=" + detection.centerX + "," + detection.centerY + " r=" + detection.radius);
+                        }
+                    } else {
+                        candidate = null;
+                        sameCandidateFrames = 0;
                     }
                 }
             }
@@ -138,15 +213,18 @@ public class ScreenCaptureService extends Service {
         if (display != null) { display.release(); display = null; }
         if (reader != null) { reader.setOnImageAvailableListener(null, null); reader.close(); reader = null; }
         if (projection != null) {
-            MediaProjection p = projection; projection = null;
-            try { p.stop(); } catch (Exception ignored) {}
+            MediaProjection old = projection;
+            projection = null;
+            try { old.stop(); } catch (Exception ignored) { }
         }
     }
 
     @Override public void onDestroy() {
         stopCapture();
+        stateRecognizer.close();
         stopForeground(true);
         super.onDestroy();
     }
+
     @Override public IBinder onBind(Intent intent) { return null; }
 }

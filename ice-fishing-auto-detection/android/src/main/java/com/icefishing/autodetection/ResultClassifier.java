@@ -1,43 +1,66 @@
 package com.icefishing.autodetection;
 
-public class ResultClassifier {
-    private static final int GRID = 96;
-    // Initial estimated sample point near the fixed top pointer; must be calibrated on-device.
-    private static final float POINTER_X = 0.50f, POINTER_Y = 0.22f;
-    private static final int RADIUS = 3;
+import java.util.HashMap;
+import java.util.Map;
 
-    public static class Detection {
+/** Classifies the sector directly beneath the game's fixed 12-o'clock pointer. */
+public final class ResultClassifier {
+    public static final class Detection {
         public final String category;
-        public final float confidence;
-        Detection(String c, float f) { category=c; confidence=f; }
-    }
-
-    public Detection classify(byte[] rgb) {
-        if (rgb == null || rgb.length != GRID*GRID*3) return null;
-        int cx=Math.round(POINTER_X*(GRID-1)), cy=Math.round(POINTER_Y*(GRID-1));
-        long rr=0,gg=0,bb=0; int n=0;
-        for(int y=cy-RADIUS;y<=cy+RADIUS;y++) for(int x=cx-RADIUS;x<=cx+RADIUS;x++) {
-            if(x<0||y<0||x>=GRID||y>=GRID) continue;
-            int i=(y*GRID+x)*3; rr+=rgb[i]&255; gg+=rgb[i+1]&255; bb+=rgb[i+2]&255; n++;
+        public final float confidence, centerX, centerY, radius;
+        Detection(String c,float q,WheelCalibration.Geometry g) {
+            category=c; confidence=q; centerX=g.cx; centerY=g.cy; radius=g.radius;
         }
-        if(n==0) return null;
-        float r=rr/(float)n,g=gg/(float)n,b=bb/(float)n;
-        float max=Math.max(r,Math.max(g,b)), min=Math.min(r,Math.min(g,b));
-        float delta=max-min, sat=max==0?0:delta/max, bright=max/255f;
-        if(sat<0.18f) {
-            if(bright>=0.78f) return new Detection("WHITE_LEAF",0.72f);
-            if(bright>=0.25f&&bright<=0.70f) return new Detection("GRAY_LEAF",0.70f);
+    }
+    private final WheelCalibration calibration=new WheelCalibration();
+
+    private static String colorClass(int r,int g,int b) {
+        int max=Math.max(r,Math.max(g,b)), min=Math.min(r,Math.min(g,b));
+        if(max<35) return null;
+        float sat=(max-min)/(float)max, bright=max/255f;
+        if(sat<.22f) {
+            if(bright>.76f) return "WHITE_LEAF";
+            if(bright>.25f && bright<.73f) return "GRAY_LEAF";
             return null;
         }
-        float hue;
-        if(delta==0) hue=0;
-        else if(max==r) hue=60f*(((g-b)/delta)%6f);
-        else if(max==g) hue=60f*(((b-r)/delta)+2f);
-        else hue=60f*(((r-g)/delta)+4f);
-        if(hue<0) hue+=360f;
-        if(hue>=185&&hue<=255&&sat>=0.30f) return new Detection("LIL_BLUES",0.72f);
-        if(hue>=15&&hue<=48&&sat>=0.35f) return new Detection("BIG_ORANGES",0.72f);
-        if((hue<=15||hue>=345)&&sat>=0.35f) return new Detection("HUGE_REDS",0.72f);
+        float h;
+        if(max==r) h=60f*(((g-b)/(float)(max-min))%6f);
+        else if(max==g) h=60f*(((b-r)/(float)(max-min))+2f);
+        else h=60f*(((r-g)/(float)(max-min))+4f);
+        if(h<0) h+=360f;
+        if(h>=185&&h<=255&&sat>.25f) return "LIL_BLUES";
+        if(h>=15&&h<49&&sat>.30f) return "BIG_ORANGES";
+        if((h<15||h>=345)&&sat>.30f) return "HUGE_REDS";
         return null;
+    }
+    private static String at(byte[] f,int x,int y) {
+        if(x<0||y<0||x>=FrameProcessor.GRID_WIDTH||y>=FrameProcessor.GRID_HEIGHT) return null;
+        int i=(y*FrameProcessor.GRID_WIDTH+x)*3;
+        return colorClass(f[i]&255,f[i+1]&255,f[i+2]&255);
+    }
+
+    public Detection classify(byte[] frame) {
+        WheelCalibration.Geometry g=calibration.locate(frame);
+        if(g==null) return null;
+        Map<String,Integer> votes=new HashMap<>();
+        int valid=0;
+        // The video shows the coloured result strip crossing the 12-o'clock
+        // pointer. Sample several nearby points just inside the outer rim,
+        // not the inner hub where all sectors converge.
+        final float[] radial={.76f,.82f,.87f};
+        final float[] angles={-2.5f,-1.25f,0f,1.25f,2.5f};
+        for(float rf:radial) for(float deg:angles) {
+            double a=Math.toRadians(-90.0+deg);
+            int x=Math.round(g.cx+(float)Math.cos(a)*g.radius*rf);
+            int y=Math.round(g.cy+(float)Math.sin(a)*g.radius*rf);
+            String c=at(frame,x,y);
+            if(c!=null) { votes.put(c,votes.getOrDefault(c,0)+1); valid++; }
+        }
+        String winner=null; int count=0;
+        for(Map.Entry<String,Integer> e:votes.entrySet()) if(e.getValue()>count) { winner=e.getKey(); count=e.getValue(); }
+        // Require a strong local majority; uncertain/covered pointer frames are ignored.
+        if(winner==null || valid<6 || count<5 || count/(float)valid<.60f) return null;
+        float confidence=Math.min(.98f,count/15f);
+        return new Detection(winner,confidence,g);
     }
 }
