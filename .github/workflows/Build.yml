@@ -36,8 +36,6 @@ jobs:
       - name: Build Web App
         run: npm run build
 
-      - name: Add Android
-        run: npx cap add android
 
       - name: Sync Android
         run: npx cap sync android
